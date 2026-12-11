@@ -54,19 +54,28 @@ export class IntakeService {
       const {frame} = item;
       let record;
       try {
-        record = decode(frame);
+        record = decode(frame, declaration?.epoch);
       } catch (error) {
         if (!(error instanceof FormatError)) throw error;
         finding({offset: frame.offset, state: 'entry-fault', code: error.code});
         return;
+      }
+      if (declaration) {
+        record.batch = declaration.batch;
+        if (!Object.hasOwn(declaration, 'epoch')) record.legacy = true;
       }
       if (verification && !verification.allows(record.meter)) {
         reconciliation!.noteUnlisted(record.meter);
         finding({offset: frame.offset, state: 'undeclared-meter', code: 'undeclared-meter', lot: record.event.lot});
         return;
       }
+      const handover = declaration?.handovers?.find(entry => entry.lot === record.event.lot);
+      if (handover) {
+        record.handover = handover.fromEpoch === undefined ? {} : {fromEpoch: handover.fromEpoch};
+      }
       const result = staged.append(record);
-      reconciliation?.observe(record.meter, record.serial, result, record.event.action === 'open');
+      reconciliation?.observe(record.meter, record.serial, result, record.event.action === 'open',
+                              record.epoch ?? reconciliation.epoch);
       if (result.state === 'accepted') report.counts.accepted++;
       else finding({offset: frame.offset, state: result.state,
                     code: 'code' in result ? result.code : result.original, lot: result.lot});

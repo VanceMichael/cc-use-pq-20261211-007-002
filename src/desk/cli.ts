@@ -5,6 +5,7 @@ import {IntakeService} from './service.js';
 import {encode, type Examination} from '../wire/examination.js';
 import {readDesk, readReceiptFile, receiveExport} from './files.js';
 import {type Receipt} from './receipts.js';
+import {epochNumber, FormatError} from '../wire/bytes.js';
 
 const EXAMPLE_LOT = 'LOT-2026-01';
 const DEMO_EVENTS: Examination[] = [
@@ -33,18 +34,33 @@ export async function demonstration() {
           verification: service.verify(receipt)};
 }
 
+function fixtureEpoch(value: string | undefined): number | undefined {
+  if (value === undefined) return undefined;
+  if (!/^\d+$/.test(value)) throw new FormatError('epoch', 'equipment period must be a positive integer');
+  return epochNumber(Number(value), 'equipment period');
+}
+
 export async function run(argv: readonly string[]): Promise<unknown> {
-  const [action, ledger, identifier, declaration] = argv;
+  const [action, ledger, identifier, declaration, epoch, ...rest] = argv;
   if (action === 'demo' && argv.length === 1) return demonstration();
-  if (action === 'fixture' && ledger && identifier && declaration && argv.length === 4) {
+  if (action === 'fixture' && ledger && identifier && declaration && !epoch) {
     const {buffer, declaration: header} = encodeFixture(await readFile(ledger,'utf8'), declaration);
     await writeFile(identifier, buffer, {flag:'wx'});
     return header;
   }
-  if (action === 'inspect' && ledger && argv.length <= 5) {
+  if (action === 'fixture' && ledger && identifier && declaration && epoch && !rest.length) {
+    const {buffer, declaration: header} = encodeFixture(await readFile(ledger,'utf8'), declaration,
+                                                        fixtureEpoch(epoch));
+    await writeFile(identifier, buffer, {flag:'wx'});
+    return header;
+  }
+  if (action === 'inspect' && ledger && argv.length <= 6) {
     return (await readDesk(ledger)).inspect(argv.slice(2));
   }
-  if (!ledger || argv.length > (action === 'ingest' || action === 'handoff' ? 4 : 3)) throw new Error('usage: demo | fixture JSONL EXPORT BATCH | inspect LEDGER ACTION | ingest LEDGER EXPORT [DECLARATION] | list LEDGER | status/receipt/evidence LEDGER LOT | verify LEDGER JSON');
+  if (!ledger || argv.length > (action === 'ingest' || action === 'handoff' ? 4 : 3)) {
+    throw new Error('usage: demo | fixture JSONL EXPORT BATCH [EPOCH] | inspect LEDGER ACTION | '
+      + 'ingest LEDGER EXPORT [DECLARATION] | list LEDGER | status/receipt/evidence LEDGER LOT | verify LEDGER JSON');
+  }
   if (action === 'ingest' && identifier) return receiveExport(ledger, identifier, declaration);
   const service = await readDesk(ledger);
   if (action === 'handoff' && identifier) {

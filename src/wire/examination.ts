@@ -1,4 +1,4 @@
-import {FormatError, Reader, Writer, identifier, note, sha256, uint} from './bytes.js';
+import {epochNumber, FormatError, Reader, Writer, identifier, note, sha256, uint} from './bytes.js';
 import {type Envelope, frameBytes} from './frame.js';
 
 export const CROPS = ['wheat', 'rice', 'maize'] as const;
@@ -19,6 +19,22 @@ export interface InstrumentRecord {
   serial: number;
   event: Examination;
   digest: string;
+  /**
+   * Equipment period supplied by the delivering shift declaration.  The
+   * instrument frame does not carry it: an old declaration without the field
+   * leaves it undefined, which is read as period one.
+   */
+  epoch?: number;
+  /** Shift declaration that delivered this frame, when one was supplied. */
+  batch?: string;
+  /** True when the delivering declaration predates the equipment-period field. */
+  legacy?: boolean;
+  /**
+   * Set when this declaration explicitly carries a still-open sample into its
+   * equipment period.  `fromEpoch` pins the period being left behind; when
+   * absent the ledger uses the period that currently owns the sample.
+   */
+  handover?: {fromEpoch?: number};
 }
 
 function select<T>(values: readonly T[], ordinal: number, name: string): T {
@@ -33,7 +49,7 @@ function round(value: number): number {
   return value;
 }
 
-export function decode(frame: Envelope): InstrumentRecord {
+export function decode(frame: Envelope, epoch?: number): InstrumentRecord {
   if (frame.version !== 1) throw new FormatError('version', 'unsupported instrument version');
   if (!frame.meter || !frame.serial) {
     throw new FormatError('origin', 'meter and serial must both be nonzero');
@@ -66,7 +82,8 @@ export function decode(frame: Envelope): InstrumentRecord {
       throw new FormatError('event-type', 'unknown examination operation');
   }
   input.end();
-  return {meter: frame.meter, serial: frame.serial, event, digest: sha256(frameBytes(frame))};
+  return {meter: frame.meter, serial: frame.serial, event, digest: sha256(frameBytes(frame)),
+          ...(epoch === undefined ? {} : {epoch: epochNumber(epoch, 'frame epoch')})};
 }
 
 export function encode(event: Examination, meter: number, serial: number): Buffer {

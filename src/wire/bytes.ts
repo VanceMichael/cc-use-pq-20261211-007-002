@@ -8,6 +8,25 @@ export class FormatError extends Error {
   }
 }
 
+/**
+ * Equipment periods number from 1.  A frame itself carries no period: the
+ * shift declaration that delivered it names the period recorded in the
+ * maintenance register.  Declarations written before periods were tracked do
+ * not carry the field and belong to the first period.
+ */
+export const LEGACY_EPOCH = 1;
+
+export function epochNumber(value: unknown, name = 'epoch'): number {
+  if (typeof value !== 'number') throw new FormatError('epoch', name + ' must be a number');
+  const period = uint(value, name);
+  if (!period) throw new FormatError('epoch', name + ' begins at one');
+  return period;
+}
+
+export function epochOf(value: {epoch?: number} | undefined): number {
+  return value?.epoch ?? LEGACY_EPOCH;
+}
+
 export function uint(value: number, name: string, max = 0xffff_ffff): number {
   if (!Number.isSafeInteger(value) || value < 0 || value > max) {
     throw new FormatError('range', name + ' is outside its encoded range');

@@ -8,11 +8,22 @@
 
 编译后入口为 `node dist/src/desk/cli.js`。运行命令支持：
 
-- `fixture JSONL EXPORT BATCH` 从仪器事件逐行生成本地合成字节文件，标准输出是其交接声明。JSONL 中每行需含 meter、serial、lot、action，以及对应动作的字段。
+- `fixture JSONL EXPORT BATCH [EPOCH]` 从仪器事件逐行生成本地合成字节文件，标准输出是其交接声明。JSONL 中每行需含 meter、serial、lot、action，以及对应动作的字段。给出 EPOCH 时声明注明维护登记上的设备期；省略则生成旧式声明。
 - `ingest LEDGER EXPORT [DECLARATION]` 收验输出中的序号、结果和报错位置。带声明时完整比对原始长度和 SHA-256，并隔离未声明仪器。文件不完整时整次不入账。
 - `list LEDGER` 列出样本和总数。用 `status LEDGER LOT`、`evidence LEDGER LOT`、`inspect LEDGER history LOT` 分别查当前状态、原始收验结论、历次检测和复验理由。
-- `inspect LEDGER serial METER SERIAL` 查已收仪器记录，`inspect LEDGER compare LOT LOT` 比对两份样本，`inspect LEDGER boundary LOT MARGIN` 提取离政策边线以内指定范围的测项。
+- `inspect LEDGER serial METER SERIAL [EPOCH]` 查已收仪器记录。维护后序号可能重用，因此同一序号会分列于各设备期；不给 EPOCH 且多期同号时报告 `ambiguous-epoch` 并列出各期。
+- `inspect LEDGER compare LOT LOT` 比对两份样本，`inspect LEDGER boundary LOT MARGIN` 提取离政策边线以内指定范围的测项。
 - `receipt LEDGER LOT` 导出当前合格凭证。用 `verify LEDGER RECEIPT` 查是否仍有效、已撤回、未入账或内容有变。凭证摘要用于完整性检查，不能替代数字签名。
+
+## 设备期、维护与交接
+
+仪器维保后沿用同一仪器号，记录序号从 1 重新开始。因此交接声明可带 `epoch` 字段，表示维护登记上的设备期；没有该字段的旧声明属于第 1 期，旧账本（journal 版本 1）照原结论重放，其证据计入第 1 期。
+
+序号按“仪器号 + 设备期 + 序号”识别：同一期内完全相同的字节按第一次决定回报，同一期内同号不同内容仍报冲突；不同设备期即便编号相同也各按各期判断。`fixture` 生成的帧本身不含设备期，设备期只写在声明上，故同字节的旧、新声明摘要相同。
+
+仍在收验中的旧样本只有在新声明以 `handovers` 明确列出（可附 `fromEpoch`）时，才能由后续设备期继续；否则该期事件以 `handover-required` 退回。已完成（合格/失败）或已撤回的样本不得转期。凭证（schema 2）与交班复核逐条记录每项证据所属设备期，并同时列出开样期、当前期与该样本涉及的全部期号。
+
+交班对账只在同一设备期内比较序号间断。每个“仪器号 + 设备期”单独给出一行，间断按连续缺失区间汇总（`[from, to]`），不按每个缺号展开；`gapCount` 是区间数，`firstGaps` 只保留前 20 个区间。
 
 ## 仪器帧与收验规则
 

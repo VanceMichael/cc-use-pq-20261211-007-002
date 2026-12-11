@@ -1,4 +1,4 @@
-import {FormatError, identifier, note, uint} from './bytes.js';
+import {epochNumber, FormatError, identifier, note, uint} from './bytes.js';
 import {CROPS, encode, type Examination, TESTS} from './examination.js';
 import {type ExportDeclaration} from './export.js';
 import {sha256} from './bytes.js';
@@ -63,7 +63,18 @@ function specimen(input: unknown): Specimen {
   return {meter, serial, event};
 }
 
-export function encodeFixture(text: string, batch: string): {buffer: Buffer; declaration: ExportDeclaration} {
+export interface FixtureResult {
+  buffer: Buffer;
+  declaration: ExportDeclaration;
+}
+
+/**
+ * One export file belongs to one shift, and therefore to one equipment
+ * period.  `epoch` is the period stated on the maintenance register for that
+ * shift; omitting it produces the legacy shape that readers treat as period
+ * one.
+ */
+export function encodeFixture(text: string, batch: string, epoch?: number): FixtureResult {
   identifier(batch, 'batch');
   if (Buffer.byteLength(text) > 1024 * 1024) throw new FormatError('fixture-limit', 'fixture exceeds 1 MiB');
   const frames: Buffer[] = [];
@@ -87,6 +98,15 @@ export function encodeFixture(text: string, batch: string): {buffer: Buffer; dec
   }
   if (!frames.length) throw new FormatError('fixture', 'fixture contains no instrument events');
   const buffer = Buffer.concat(frames);
-  return {buffer, declaration: {batch, byteLength: buffer.length, contentDigest: sha256(buffer),
-                                meters: [...meters].sort((a,b) => a-b), expectedLots: [...lots].sort()}};
+  return {
+    buffer,
+    declaration: {
+      batch,
+      byteLength: buffer.length,
+      contentDigest: sha256(buffer),
+      meters: [...meters].sort((a,b) => a-b),
+      expectedLots: [...lots].sort(),
+      ...(epoch === undefined ? {} : {epoch: epochNumber(epoch, 'fixture epoch')}),
+    },
+  };
 }

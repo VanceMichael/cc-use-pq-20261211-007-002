@@ -1,11 +1,39 @@
 import {FormatError, identifier, sha256} from '../wire/bytes.js';
 import {Checkpoint} from './checkpoint.js';
-import {activeRound, lotPhase, type Lot} from '../lab/lots.js';
+import {activeRound, type Evidence, type Lot, lotEvidence, lotEpochs, lotPhase} from '../lab/lots.js';
 import {issueReceipt, type Receipt} from './receipts.js';
 
 type HoldReason = 'unknown-lot' | 'unclosed' | 'failed' | 'withdrawn' | 'outside-consignment';
-type Document = {lot: string; round: number; decisionSerial: number; receipt: Receipt};
-type Hold = {lot: string; reason: HoldReason; round?: number; detail?: string};
+
+/**
+ * A cleared document names both equipment periods involved: the period that
+ * opened the sample (old declaration) and the period that owns it now (new
+ * period after maintenance), plus the sampling evidence behind every reading.
+ */
+interface Document {
+  lot: string;
+  round: number;
+  decisionSerial: number;
+  intakeEpoch: number;
+  epoch: number;
+  epochs: number[];
+  /** Declarations that delivered this sample, with the period each named. */
+  declarations: Array<{batch: string; epoch: number; legacy: boolean}>;
+  evidence: Array<Evidence & {role: string; round: number; metric?: string}>;
+  receipt: Receipt;
+}
+
+type Hold = {
+  lot: string;
+  reason: HoldReason;
+  round?: number;
+  epoch?: number;
+  intakeEpoch?: number;
+  epochs?: number[];
+  declarations?: Array<{batch: string; epoch: number; legacy: boolean}>;
+  evidence?: Array<Evidence & {role: string; round: number; metric?: string}>;
+  detail?: string;
+};
 
 export interface Consignment {
   name: string;
@@ -17,6 +45,8 @@ export interface Handoff {
   name: string;
   listed: number;
   qualified: number;
+  /** Equipment periods represented by cleared documents. */
+  epochs: number[];
   holds: Hold[];
   cleared: ReadonlyArray<Omit<Document, 'receipt'> & {digest: string}>;
   receipts?: Receipt[];
@@ -52,19 +82,37 @@ function locate(checkpoint: Checkpoint, lot: string): Lot | undefined {
   }
 }
 
+function declarationsOf(rows: Array<Evidence & {role: string}>): Document['declarations'] {
+  const seen = new Map<string, {batch: string; epoch: number; legacy: boolean}>();
+  for (const row of rows) {
+    if (!row.batch || seen.has(row.batch)) continue;
+    seen.set(row.batch, {batch: row.batch, epoch: row.epoch, legacy: row.legacy === true});
+  }
+  return [...seen.values()].sort((a, b) => a.epoch - b.epoch || a.batch.localeCompare(b.batch, 'en'));
+}
+
 function check(lot: Lot | undefined, lotID: string): {hold: Hold} | {document: Document} {
   if (!lot) return {hold: {lot: lotID, reason: 'unknown-lot'}};
   const round = activeRound(lot);
-  const base = {lot: lotID, round: round.number};
+  const evidence = lotEvidence(lot);
+  const base = {
+    lot: lotID, round: round.number, epoch: lot.epoch,
+    intakeEpoch: lot.intake.epoch, epochs: lotEpochs(lot), declarations: declarationsOf(evidence),
+  };
   switch (lotPhase(lot)) {
     case 'collecting':
-      return {hold: {...base, reason: 'unclosed'}};
+      return {hold: {...base, reason: 'unclosed', evidence}};
     case 'failed':
-      return {hold: {...base, reason: 'failed', detail: round.close!.verdict.failed.join(', ')}};
+      return {hold: {...base, reason: 'failed', detail: round.close!.verdict.failed.join(', '), evidence}};
     case 'void':
-      return {hold: {...base, reason: 'withdrawn', detail: lot.void!.reason}};
+      return {hold: {...base, reason: 'withdrawn', detail: lot.void!.reason, evidence}};
     case 'qualified':
-      return {document: {...base, decisionSerial: round.close!.marks.serial, receipt: issueReceipt(lot)}};
+      return {document: {
+        ...base,
+        decisionSerial: round.close!.marks.serial,
+        evidence,
+        receipt: issueReceipt(lot),
+      }};
   }
 }
 
@@ -76,10 +124,13 @@ export function makeHandoff(checkpoint: Checkpoint, manifest: Consignment): Hand
     if ('hold' in outcome) holds.push(outcome.hold);
     else documents.push(outcome.document);
   }
+  const epochs = new Set<number>();
+  for (const document of documents) for (const epoch of document.epochs) epochs.add(epoch);
   return {
     name: manifest.name,
     listed: manifest.lots.length,
     qualified: documents.length,
+    epochs: [...epochs].sort((a, b) => a - b),
     holds,
     cleared: documents.map(({receipt,...source}) => ({...source,digest:receipt.digest})),
     ...(manifest.includeReceipts ? {receipts: documents.map(doc => doc.receipt)} : {}),
@@ -107,5 +158,11 @@ export function checkHandoff(checkpoint: Checkpoint, manifest: Consignment, prev
     const reason = current.holds.find(hold => hold.lot === lot)?.reason ?? 'outside-consignment';
     removed.push({lot,reason});
   }
-  return {name: current.name, changes: {stillCleared,added,removed}, current};
+  return {
+    name: current.name,
+    changes: {stillCleared,added,removed},
+    /** Periods side by side so a shift review shows old and new evidence. */
+    epochs: {previous: previous.epochs ?? [], current: current.epochs},
+    current,
+  };
 }
